@@ -18,6 +18,9 @@ export default defineConfig({
   define: {
     __APP_VERSION__: JSON.stringify(buildVersion()),
   },
+  optimizeDeps: {
+    entries: ['index.html', 'src/views/*.vue', 'src/layout/*.vue', 'src/components/*.vue'],
+  },
   server: {
     port: 3005,
     proxy: {
@@ -34,6 +37,7 @@ export default defineConfig({
     }
   },
   test: {
+    server: { deps: { inline: [/element-plus\/es\/components\/[^/]+\/style\//] } },
     environment: 'jsdom',
     globals: true,
     exclude: [...configDefaults.exclude, 'backend/**']

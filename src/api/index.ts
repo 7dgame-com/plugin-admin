@@ -1,3 +1,6 @@
+import type { NameI18nSource } from '../utils/nameI18n'
+import { getPageData } from './retryRead'
+import { parentTarget } from '../utils/hostOrigin'
 import axios from 'axios'
 import type { AxiosError, InternalAxiosRequestConfig } from 'axios'
 import {
@@ -176,7 +179,7 @@ function setupInterceptors(instance: ReturnType<typeof axios.create>) {
         removeAllTokens()
 
         if (getRuntimeMode() === 'embedded') {
-          window.parent.postMessage({ type: 'TOKEN_EXPIRED' }, '*')
+          window.parent.postMessage({ type: 'TOKEN_EXPIRED' }, parentTarget())
         }
 
         processQueue(
@@ -202,8 +205,25 @@ setupInterceptors(mainApi)
 // 默认导出 adminApi，同时具名导出 pluginApi
 export default adminApi
 
+export interface PluginItem {
+  id: string
+  name: string
+  name_i18n?: NameI18nSource
+  url: string
+  organization_name: string | null
+  access_scope: 'auth-only' | 'admin-only' | 'manager-only' | 'root-only'
+  enabled: number
+  version: string | null
+  icon: string | null
+  order: number
+  description: string | null
+  allowed_origin: string | null
+  allowed_host_origins?: string[]
+}
+
 // 插件注册 API
-export const getPlugins = (params?: Record<string, unknown>) => adminApi.get('/plugins', { params })
+export const getPlugins = (params?: Record<string, unknown>, signal?: AbortSignal) =>
+  getPageData<{ code: number; data: { items: PluginItem[]; total: number } }>(adminApi, '/plugins', { params, signal })
 export const createPlugin = (data: Record<string, unknown>) => adminApi.post('/create-plugin', data)
 export const updatePlugin = (data: Record<string, unknown>) => adminApi.put('/update-plugin', data)
 export const deletePlugin = (id: string) => adminApi.post('/delete-plugin', { id })
@@ -215,7 +235,8 @@ export interface OrganizationItem {
 }
 
 // 组织只读列表 API（主后端）
-export const getOrganizations = () => mainApi.get('/organization/list')
+export const getOrganizations = (signal?: AbortSignal) =>
+  getPageData<{ code: number; data: OrganizationItem[] }>(mainApi, '/organization/list', { signal })
 
 export const verifyToken = () =>
   mainApi.get('/plugin/verify-token')

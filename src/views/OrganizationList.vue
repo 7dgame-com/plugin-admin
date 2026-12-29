@@ -8,7 +8,11 @@
       {{ t('organization.readonlyHint') }}
     </div>
 
-    <el-card shadow="never" class="table-card">
+    <div v-if="failed && !loading" class="read-error" role="alert">
+      {{ t('organization.messages.loadFailed') }}
+      <button type="button" @click="loadData">{{ t('pluginSession.retry') }}</button>
+    </div>
+    <el-card v-else shadow="never"  class="table-card">
       <el-table :data="tableData" v-loading="loading" stripe>
         <el-table-column prop="id" :label="t('common.id')" width="100" />
         <el-table-column prop="title" :label="t('organization.organizationTitle')" min-width="180" />
@@ -19,33 +23,29 @@
 </template>
 
 <script setup lang="ts">
+import { ElCard, ElLoadingDirective as vLoading, ElTable, ElTableColumn } from 'element-plus'
+import 'element-plus/es/components/card/style/css'
+import 'element-plus/es/components/loading/style/css'
+import 'element-plus/es/components/table/style/css'
+import 'element-plus/es/components/table-column/style/css'
 import { onMounted, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { useLatestRead } from '../composables/useLatestRead'
 import { useI18n } from 'vue-i18n'
 import { getOrganizations, type OrganizationItem } from '../api'
 
 const { t } = useI18n()
 
-const loading = ref(false)
+const { pending: loading, failed, run } = useLatestRead()
 const tableData = ref<OrganizationItem[]>([])
 
-async function loadData() {
-  loading.value = true
-  try {
-    const { data } = await getOrganizations()
-    if (data.code === 0) {
+function loadData() {
+  return run(
+    signal => getOrganizations(signal),
+    ({ data }) => {
+      if (data.code !== 0 || !Array.isArray(data.data)) throw new Error('Invalid organization list')
       tableData.value = data.data
-    } else {
-      ElMessage.error(data.message || t('organization.messages.loadFailed'))
-    }
-  } catch (err: any) {
-    const status = err?.response?.status
-    if (status !== 401 && status !== 403) {
-      ElMessage.error(t('organization.messages.loadFailed'))
-    }
-  } finally {
-    loading.value = false
-  }
+    },
+  )
 }
 
 onMounted(loadData)

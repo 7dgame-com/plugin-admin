@@ -1,109 +1,98 @@
 <template>
-  <!-- 公开页面直接渲染，不需要 token -->
-  <router-view v-if="isPublicRoute" />
+  <router-view v-if="isPublicRoute || !inIframe" />
   <template v-else>
-    <router-view v-if="hasToken" />
-
-    <!-- 握手状态（半透明遮罩） -->
-    <Transition name="handshake-fade">
-      <!-- iframe 内：简单 loading -->
-      <div v-if="showHandshake && inIframe" key="loading" class="handshake-inline">
-        <div class="handshake-spinner spin">⚙️</div>
-        <p class="handshake-text">{{ t('layout.connecting') }}</p>
-      </div>
-    </Transition>
+    <div v-if="canRenderProtectedRoute" :inert="loading || !!failedRoute" :aria-busy="loading">
+      <router-view :key="user?.id ?? user?.username" />
+    </div>
+    <div
+      v-if="!canRenderProtectedRoute || loading || failedRoute"
+      class="session-state"
+      role="status"
+      aria-live="polite"
+    >
+      <template v-if="initTimedOut || failed || failedRoute">
+        <p>
+          {{
+            $t(
+              initTimedOut
+                ? 'pluginSession.timeout'
+                : failed
+                  ? 'pluginSession.failed'
+                  : 'pluginSession.pageFailed',
+            )
+          }}
+        </p>
+        <button type="button" @click="retry">{{ $t('pluginSession.retry') }}</button>
+      </template>
+      <p v-else-if="accessDenied && !loading">{{ $t('pluginSession.denied') }}</p>
+      <template v-else>
+        <div class="spinner" aria-hidden="true"></div>
+        <p>{{ $t('pluginSession.connecting') }}</p>
+      </template>
+    </div>
   </template>
-
-  <span class="global-version">{{ appVersion }}</span>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from 'vue'
-import { useRoute } from 'vue-router'
-import { useI18n } from 'vue-i18n'
+import { computed, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { pendingSessionRoute } from './router'
 import { isInIframe, getToken, setToken, removeAllTokens } from './utils/token'
 import { usePluginMessageBridge } from './composables/usePluginMessageBridge'
+import { useAuthSession } from './composables/useAuthSession'
+import { usePageFailure } from './composables/usePageFailure'
+import { notifyHostPluginUrlChanged } from './utils/hostEvents'
 import { setThemeFromConfig } from './composables/useTheme'
 
-declare const __APP_VERSION__: string
-const appVersion = `v${__APP_VERSION__}`
-const { t } = useI18n()
-
 const route = useRoute()
-const hasToken = ref(!!getToken())
-const inIframe = ref(isInIframe())
-
+const router = useRouter()
+const inIframe = isInIframe()
+const hasToken = ref(false)
+const { user, loading, loaded, failed, fetchSession, resetSession, isRootUser, hasManagerAccess } =
+  useAuthSession()
+const { failedRoute, retryPage } = usePageFailure()
 const isPublicRoute = computed(() => route.meta.public === true)
-const showHandshake = computed(() => !isPublicRoute.value && inIframe.value && !hasToken.value)
+const accessDenied = computed(
+  () =>
+    loaded.value &&
+    ((route.meta.requiresRoot && !isRootUser.value) ||
+      (route.meta.requiresManager && !hasManagerAccess.value)),
+)
+const canRenderProtectedRoute = computed(
+  () => hasToken.value && loaded.value && !!route.matched.length && !accessDenied.value,
+)
 
-usePluginMessageBridge({
-  onInit: (payload) => {
-    if (payload.token) {
-      setToken(payload.token)
-      hasToken.value = true
-    }
-    setThemeFromConfig(payload.config)
+function applyToken(token: string) {
+  if (!inIframe || (getToken() === token && !failed.value)) return
+  const initial = !hasToken.value
+  setToken(token)
+  hasToken.value = true
+  // The router owns first verification. Recheck later credentials without a navigation.
+  if (!initial && !pendingSessionRoute) void fetchSession(true).catch(() => undefined)
+  if (pendingSessionRoute) retry()
+}
+
+const { initTimedOut } = usePluginMessageBridge({
+  onInit: ({ token, config }) => {
+    setThemeFromConfig(config)
+    applyToken(token)
   },
-  onTokenUpdate: (newToken) => {
-    if (newToken) {
-      setToken(newToken)
-      hasToken.value = true
-    }
+  onConnected: () => {
+    // Initial navigation may commit before the host accepts iframe events.
+    if (route.matched.length && !route.meta.public) notifyHostPluginUrlChanged(route.fullPath)
   },
+  onTokenUpdate: applyToken,
   onDestroy: () => {
     removeAllTokens()
+    resetSession()
     hasToken.value = false
-  }
-})
-
-onMounted(() => {
-  inIframe.value = isInIframe()
-  if (inIframe.value) {
-    // iframe 内不复用旧 token，始终等待 INIT 握手获取新 token
-    // 旧 token 可能因 DESTROY 未及时清除而残留且已过期
-    removeAllTokens()
-    hasToken.value = false
-    return
-  }
-
-  hasToken.value = !!getToken()
-})
-
-watch(
-  () => route.fullPath,
-  () => {
-    inIframe.value = isInIframe()
-    hasToken.value = !!getToken()
   },
-  { immediate: true }
-)
-</script>
+})
 
-<style scoped>
-.handshake-icon.spin { display: inline-block; animation: spin 2s linear infinite; }
-@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
-.handshake-inline {
-  position: fixed;
-  inset: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  background: var(--bg-page, #f5f7fa);
+function retry() {
+  if (initTimedOut.value) window.location.reload()
+  else if (pendingSessionRoute) void router.replace(pendingSessionRoute).catch(() => undefined)
+  else if (failed.value) void fetchSession(true).catch(() => undefined)
+  else retryPage()
 }
-.handshake-spinner { font-size: 36px; display: inline-block; }
-.handshake-spinner.spin { animation: spin 2s linear infinite; }
-.handshake-text { margin-top: 12px; font-size: 14px; color: #909399; }
-.handshake-fade-enter-active, .handshake-fade-leave-active { transition: opacity 0.4s ease; }
-.handshake-fade-enter-from, .handshake-fade-leave-to { opacity: 0; }
-.global-version {
-  position: fixed;
-  right: 12px;
-  bottom: 8px;
-  font-size: 11px;
-  color: #ccc;
-  pointer-events: none;
-  z-index: 9999;
-  user-select: none;
-}
-</style>
+</script>

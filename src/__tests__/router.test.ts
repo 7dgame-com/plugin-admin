@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mockError = vi.fn()
 const mockGetToken = vi.fn()
+const waitForEmbeddedToken = vi.fn()
 const mockGetRuntimeMode = vi.fn()
 const mockFetchSession = vi.fn()
 const authState = {
@@ -20,6 +21,7 @@ vi.mock('element-plus', () => ({
 
 vi.mock('../utils/token', () => ({
   getToken: () => mockGetToken(),
+  waitForEmbeddedToken: () => waitForEmbeddedToken(),
   getRuntimeMode: () => mockGetRuntimeMode(),
 }))
 
@@ -47,6 +49,7 @@ describe('router auth guards', () => {
   beforeEach(async () => {
     mockError.mockReset()
     mockGetToken.mockReset()
+    waitForEmbeddedToken.mockReset().mockResolvedValue(true)
     mockGetRuntimeMode.mockReset()
     mockFetchSession.mockReset()
     mockGetToken.mockReturnValue('token')
@@ -87,6 +90,34 @@ describe('router auth guards', () => {
     expect(router.currentRoute.value.path).toBe('/plugins')
   })
 
+  it('does not start session verification before the host supplies INIT', async () => {
+    mockGetToken.mockReturnValue(null)
+    mockGetRuntimeMode.mockReturnValue('embedded')
+    let resume!: (ready: boolean) => void
+    waitForEmbeddedToken.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resume = resolve
+      }),
+    )
+    const { permissionGuard } = await import('../router/index')
+    const guard = permissionGuard({ meta: { requiresRoot: true }, fullPath: '/plugins' }, {})
+    expect(mockFetchSession).not.toHaveBeenCalled()
+    resume(true)
+    expect(await guard).toBe(true)
+    expect(mockFetchSession).toHaveBeenCalledOnce()
+  })
+
+  it('preserves a protected deep link for retry after transient verification errors', async () => {
+    mockGetRuntimeMode.mockReturnValue('embedded')
+    mockFetchSession.mockRejectedValueOnce(new Error('offline'))
+    const routes = await import('../router/index')
+    const to = { meta: { requiresRoot: true }, fullPath: '/organizations?tab=members' }
+    expect(await routes.permissionGuard(to, {})).toBe(false)
+    expect(routes.pendingSessionRoute).toBe(to.fullPath)
+    expect(await routes.permissionGuard(to, {})).toBe(true)
+    expect(routes.pendingSessionRoute).toBe('')
+  })
+
   it('waits for the auth session before allowing a root-only route', async () => {
     authState.loaded.value = false
     authState.isRootUser.value = false
@@ -118,9 +149,7 @@ describe('router auth guards', () => {
   })
 
   it('sends plugin-url-changed events after route changes', async () => {
-    const postMessageSpy = vi
-      .spyOn(window.parent, 'postMessage')
-      .mockImplementation(() => undefined)
+    const postMessageSpy = vi.spyOn(window.parent, 'postMessage').mockImplementation(() => undefined)
 
     await router.push('/organizations?tab=members#top')
 
@@ -132,7 +161,7 @@ describe('router auth guards', () => {
           pluginUrl: '/organizations?tab=members#top',
         },
       }),
-      '*'
+      '*',
     )
   })
 })
@@ -212,5 +241,22 @@ describe('router organization migration', () => {
 
     expect(mockFetchSession).toHaveBeenCalledTimes(1)
     expect(result).toEqual({ name: 'NotAllowed', query: { reason: 'manager' } })
+  })
+
+  it('does not tell the host about a cancelled navigation', async () => {
+    const post = vi.spyOn(window.parent, 'postMessage').mockImplementation(() => undefined)
+    post.mockClear()
+    const remove = router.beforeEach(() => false)
+    try {
+      const failure = await router.push('/api-diagnostics?tab=cancelled')
+      expect(failure).toBeTruthy()
+      expect(post).not.toHaveBeenCalledWith(
+        expect.objectContaining({ payload: expect.objectContaining({ event: 'plugin-url-changed' }) }),
+        expect.anything(),
+      )
+    } finally {
+      remove()
+      post.mockRestore()
+    }
   })
 })

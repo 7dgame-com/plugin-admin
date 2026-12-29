@@ -1,11 +1,19 @@
 <template>
   <div class="plugin-list">
     <div class="toolbar">
-      <el-button type="primary" @click="openCreateDialog">{{ t('plugin.addTitle') }}</el-button>
+      <el-button type="primary" :disabled="!organizationReady" @click="openCreateDialog">{{ t('plugin.addTitle') }}</el-button>
     </div>
 
-    <el-card>
-      <el-table :data="tableData" v-loading="loading" stripe>
+    <div v-if="organizationFailed" class="read-error" role="alert">
+      {{ t('organization.messages.loadFailed') }}
+      <button type="button" :disabled="organizationLoading" @click="loadOrganizations">{{ t('pluginSession.retry') }}</button>
+    </div>
+    <div v-if="listFailed && !loading" class="read-error" role="alert">
+      {{ t('plugin.messages.loadFailed') }}
+      <button type="button" @click="loadData">{{ t('pluginSession.retry') }}</button>
+    </div>
+    <el-card v-else shadow="never">
+      <el-table :data="tableData" v-loading="loading" :aria-busy="loading" :inert="loading" stripe>
         <el-table-column prop="id" :label="t('plugin.pluginId')" width="160" />
         <el-table-column prop="name" :label="t('plugin.displayName')" min-width="120" />
         <el-table-column prop="url" :label="t('common.url')" min-width="200" show-overflow-tooltip />
@@ -32,7 +40,7 @@
         <el-table-column prop="version" :label="t('common.version')" width="100" />
         <el-table-column :label="t('common.actions')" width="160" fixed="right">
           <template #default="{ row }">
-            <el-button size="small" @click="openEditDialog(row)">{{ t('common.edit') }}</el-button>
+            <el-button size="small" :disabled="!organizationReady" @click="openEditDialog(row)">{{ t('common.edit') }}</el-button>
             <el-button size="small" type="danger" @click="handleDelete(row)">{{ t('common.delete') }}</el-button>
           </template>
         </el-table-column>
@@ -45,12 +53,11 @@
         :total="pagination.total"
         :page-sizes="[10, 20, 50]"
         layout="total, sizes, prev, pager, next"
-        @current-change="loadData"
-        @size-change="loadData"
+        @size-change="pagination.page = 1"
       />
     </el-card>
 
-    <el-dialog v-model="dialogVisible" :title="editingId ? t('plugin.editTitle') : t('plugin.addTitle')" width="600px">
+    <el-dialog v-model="dialogVisible" :title="editingId ? t('plugin.editTitle') : t('plugin.addTitle')" width="min(600px, 94vw)">
       <el-form :model="form" :rules="rules" ref="formRef" label-width="110px">
         <el-form-item :label="t('plugin.pluginId')" prop="id">
           <el-input v-model="form.id" :placeholder="t('plugin.pluginIdPlaceholder')" :disabled="!!editingId" />
@@ -137,9 +144,43 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import {
+  ElButton,
+  ElCard,
+  ElDialog,
+  ElForm,
+  ElFormItem,
+  ElInput,
+  ElInputNumber,
+  ElLoadingDirective as vLoading,
+  ElMessage,
+  ElMessageBox,
+  ElOption,
+  ElPagination,
+  ElSelect,
+  ElSwitch,
+  ElTable,
+  ElTableColumn,
+} from 'element-plus'
+import 'element-plus/es/components/button/style/css'
+import 'element-plus/es/components/card/style/css'
+import 'element-plus/es/components/dialog/style/css'
+import 'element-plus/es/components/form/style/css'
+import 'element-plus/es/components/form-item/style/css'
+import 'element-plus/es/components/input/style/css'
+import 'element-plus/es/components/input-number/style/css'
+import 'element-plus/es/components/loading/style/css'
+import 'element-plus/es/components/message/style/css'
+import 'element-plus/es/components/message-box/style/css'
+import 'element-plus/es/components/option/style/css'
+import 'element-plus/es/components/pagination/style/css'
+import 'element-plus/es/components/select/style/css'
+import 'element-plus/es/components/switch/style/css'
+import 'element-plus/es/components/table/style/css'
+import 'element-plus/es/components/table-column/style/css'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useLatestRead } from '../composables/useLatestRead'
 import { useI18n } from 'vue-i18n'
-import { ElMessage, ElMessageBox } from 'element-plus'
 import type { FormInstance, FormRules } from 'element-plus'
 import {
   createPlugin,
@@ -148,29 +189,21 @@ import {
   getPlugins,
   updatePlugin,
   type OrganizationItem,
+  type PluginItem,
 } from '../api'
 import { notifyHostPluginRegistryChanged } from '../utils/hostEvents'
 import { mergeNameI18nForLocale, type NameI18nSource } from '../utils/nameI18n'
 
 const { t, locale } = useI18n()
 
-interface PluginItem {
-  id: string
-  name: string
-  name_i18n?: NameI18nSource
-  url: string
-  organization_name: string | null
-  access_scope: 'auth-only' | 'admin-only' | 'manager-only' | 'root-only'
-  enabled: number
-  version: string | null
-  icon: string | null
-  order: number
-  description: string | null
-  allowed_origin: string | null
-  allowed_host_origins?: string[]
-}
-
-const loading = ref(false)
+const { pending: loading, failed: listFailed, run: readList } = useLatestRead()
+const {
+  pending: organizationLoading,
+  failed: organizationFailed,
+  loaded: organizationLoaded,
+  run: readOrganizations,
+} = useLatestRead()
+const organizationReady = computed(() => organizationLoaded.value && !organizationFailed.value && !organizationLoading.value)
 const submitting = ref(false)
 const tableData = ref<PluginItem[]>([])
 const organizations = ref<OrganizationItem[]>([])
@@ -310,38 +343,28 @@ async function handleEnabledBeforeChange(row: PluginItem) {
   return false
 }
 
-async function loadData() {
-  loading.value = true
-  try {
-    const { data } = await getPlugins({ page: pagination.page, per_page: pagination.perPage })
-    if (data.code === 0) {
+function loadData() {
+  const params = { page: pagination.page, per_page: pagination.perPage }
+  return readList(
+    signal => getPlugins(params, signal),
+    ({ data }) => {
+      if (data.code !== 0 || !Array.isArray(data.data?.items) || !Number.isFinite(data.data.total)) {
+        throw new Error('Invalid plugin page')
+      }
       tableData.value = data.data.items
       pagination.total = data.data.total
-    } else {
-      ElMessage.error(data.message || t('common.messages.loadFailed'))
-    }
-  } catch (err: any) {
-    const status = err?.response?.status
-    if (status !== 401 && status !== 403) {
-      ElMessage.error(t('plugin.messages.loadFailed'))
-    }
-  } finally {
-    loading.value = false
-  }
+    },
+  )
 }
 
-async function loadOrganizations() {
-  try {
-    const { data } = await getOrganizations()
-    if (data.code === 0) {
+function loadOrganizations() {
+  return readOrganizations(
+    signal => getOrganizations(signal),
+    ({ data }) => {
+      if (data.code !== 0 || !Array.isArray(data.data)) throw new Error('Invalid organization list')
       organizations.value = data.data
-    }
-  } catch (err: any) {
-    const status = err?.response?.status
-    if (status !== 401 && status !== 403) {
-      ElMessage.error(t('organization.messages.loadFailed'))
-    }
-  }
+    },
+  )
 }
 
 function resetForm() {
@@ -362,12 +385,14 @@ function resetForm() {
 }
 
 function openCreateDialog() {
+  if (!organizationReady.value) return
   editingId.value = null
   resetForm()
   dialogVisible.value = true
 }
 
 function openEditDialog(row: PluginItem) {
+  if (!organizationReady.value) return
   editingId.value = row.id
   Object.assign(form, {
     id: row.id,
@@ -387,6 +412,7 @@ function openEditDialog(row: PluginItem) {
 }
 
 async function handleSubmit() {
+  if (submitting.value || !organizationReady.value) return
   if (!formRef.value) return
 
   await formRef.value.validate(async (valid) => {
@@ -460,10 +486,8 @@ async function handleDelete(row: PluginItem) {
   }
 }
 
-onMounted(() => {
-  loadData()
-  loadOrganizations()
-})
+watch(() => [pagination.page, pagination.perPage], loadData, { immediate: true })
+onMounted(loadOrganizations)
 </script>
 
 <style scoped>

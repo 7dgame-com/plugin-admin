@@ -23,6 +23,7 @@ vi.mock('../composables/useAuthSession', () => ({
     user: authSessionState.user,
     isRootUser: authSessionState.isRootUser,
     fetchSession,
+    resetSession: vi.fn(),
   }),
 }))
 

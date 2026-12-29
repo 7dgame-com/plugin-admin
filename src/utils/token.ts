@@ -1,3 +1,5 @@
+import { isParentMessage, parentTarget } from './hostOrigin'
+
 const TOKEN_KEY = 'system-admin-token'
 const REFRESH_TOKEN_KEY = 'system-admin-refresh-token'
 
@@ -16,28 +18,59 @@ export function getRuntimeMode(): RuntimeMode {
   return isInIframe() ? 'embedded' : 'standalone'
 }
 
+// Embedded sessions belong to a single iframe. Only standalone mode uses
+// its own persisted login, which must not be read or overwritten by the host.
+const embedded = isInIframe()
+let sessionRevision = 0
+export function getSessionRevision() {
+  return sessionRevision
+}
+let access: string | null = null
+let refresh: string | null = null
+const initWaiters = new Set<(ready: boolean) => void>()
+
+// The first protected navigation can start before the bridge mounts.
+export function waitForEmbeddedToken(): Promise<boolean> {
+  if (!embedded || access) return Promise.resolve(!!getToken())
+  return new Promise((resolve) => initWaiters.add(resolve))
+}
+
+function settleInit(ready: boolean) {
+  for (const resolve of initWaiters) resolve(ready)
+  initWaiters.clear()
+}
+
 export function getToken(): string | null {
-  return localStorage.getItem(TOKEN_KEY)
+  return embedded ? access : localStorage.getItem(TOKEN_KEY)
 }
 
 export function setToken(token: string) {
-  localStorage.setItem(TOKEN_KEY, token)
+  if (embedded) {
+    access = token
+    settleInit(!!access)
+  } else localStorage.setItem(TOKEN_KEY, token)
 }
 
 export function removeToken() {
-  localStorage.removeItem(TOKEN_KEY)
+  sessionRevision++
+  if (embedded) {
+    access = null
+    settleInit(false)
+  } else localStorage.removeItem(TOKEN_KEY)
 }
 
 export function getRefreshToken(): string | null {
-  return localStorage.getItem(REFRESH_TOKEN_KEY)
+  return embedded ? refresh : localStorage.getItem(REFRESH_TOKEN_KEY)
 }
 
-export function setRefreshToken(token: string): void {
-  localStorage.setItem(REFRESH_TOKEN_KEY, token)
+export function setRefreshToken(token: string) {
+  if (embedded) refresh = token
+  else localStorage.setItem(REFRESH_TOKEN_KEY, token)
 }
 
-export function removeRefreshToken(): void {
-  localStorage.removeItem(REFRESH_TOKEN_KEY)
+export function removeRefreshToken() {
+  if (embedded) refresh = null
+  else localStorage.removeItem(REFRESH_TOKEN_KEY)
 }
 
 export function removeAllTokens() {
@@ -51,37 +84,34 @@ export function removeAllTokens() {
 export function requestParentTokenRefresh(): Promise<{
   accessToken: string
 } | null> {
-  const timeout = Number(
-    import.meta.env.VITE_IFRAME_REFRESH_TIMEOUT
-  ) || 3000
+  const timeout = Number(import.meta.env.VITE_IFRAME_REFRESH_TIMEOUT) || 3000
 
   return new Promise((resolve) => {
     let settled = false
 
     const onMessage = (event: MessageEvent) => {
-      if (event.source !== window.parent) return
+      if (!isParentMessage(event)) return
 
       const { type, payload } = event.data || {}
-      if (type === 'TOKEN_UPDATE' && payload?.token) {
-        if (settled) return
-        settled = true
-        clearTimeout(timer)
-        window.removeEventListener('message', onMessage)
-        resolve({ accessToken: payload.token })
+      if (type === 'DESTROY') finish(null)
+      if (type === 'TOKEN_UPDATE' && typeof payload?.token === 'string' && payload.token.trim()) {
+        finish({ accessToken: payload.token.trim() })
       }
     }
 
-    const timer = setTimeout(() => {
+    function finish(result: { accessToken: string } | null) {
       if (settled) return
       settled = true
+      clearTimeout(timer)
       window.removeEventListener('message', onMessage)
-      resolve(null)
-    }, timeout)
+      resolve(result)
+    }
 
+    const timer = setTimeout(() => finish(null), timeout)
     window.addEventListener('message', onMessage)
     window.parent.postMessage(
       { type: 'TOKEN_REFRESH_REQUEST', id: `token-refresh-request-${Date.now()}` },
-      '*'
+      parentTarget(),
     )
   })
 }

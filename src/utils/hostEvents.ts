@@ -1,3 +1,4 @@
+import { parentTarget } from './hostOrigin'
 type HostEventPayload = {
   event: string
   pluginUrl?: string
@@ -20,7 +21,7 @@ function postHostEvent(payload: HostEventPayload): void {
     payload,
   }
 
-  window.parent.postMessage(message, '*')
+  window.parent.postMessage(message, parentTarget())
 }
 
 export function notifyHostPluginRegistryChanged(): void {

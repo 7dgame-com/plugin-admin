@@ -8,6 +8,8 @@
 </template>
 
 <script setup lang="ts">
+import { ElEmpty } from 'element-plus'
+import 'element-plus/es/components/empty/style/css'
 import { computed, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'

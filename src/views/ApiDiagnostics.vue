@@ -273,6 +273,24 @@
 </template>
 
 <script setup lang="ts">
+import {
+  ElButton,
+  ElIcon,
+  ElInput,
+  ElOption,
+  ElSelect,
+  ElTable,
+  ElTableColumn,
+  ElTag,
+} from 'element-plus'
+import 'element-plus/es/components/button/style/css'
+import 'element-plus/es/components/icon/style/css'
+import 'element-plus/es/components/input/style/css'
+import 'element-plus/es/components/option/style/css'
+import 'element-plus/es/components/select/style/css'
+import 'element-plus/es/components/table/style/css'
+import 'element-plus/es/components/table-column/style/css'
+import 'element-plus/es/components/tag/style/css'
 import { computed, ref, reactive, onMounted } from 'vue'
 import { Loading } from '@element-plus/icons-vue'
 import adminApi, { mainApi, pluginApi } from '../api'

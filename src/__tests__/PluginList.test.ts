@@ -499,4 +499,33 @@ describe('PluginList', () => {
     expect(createPlugin).not.toHaveBeenCalled()
     expect(wrapper.text()).toContain('插件ID只能包含字母、数字和连字符')
   })
+
+  it('retries a failed catalog without reloading organizations or displaying an empty table', async () => {
+    getPlugins.mockRejectedValueOnce(new Error('offline'))
+    const wrapper = mountPluginList()
+    await flushPromises()
+    expect(wrapper.find('.el-table-stub').exists()).toBe(false)
+    await wrapper.get('[role="alert"] button').trigger('click')
+    await flushPromises()
+    expect(getPlugins).toHaveBeenCalledTimes(2)
+    expect(getOrganizations).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    expect(wrapper.find('.el-table-stub').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('keeps the list visible and defers organization-dependent editing until missing options are retried', async () => {
+    getOrganizations.mockRejectedValueOnce(new Error('unavailable'))
+    const wrapper = mountPluginList()
+    await flushPromises()
+    const addButton = () => wrapper.findAll('button').find(button => button.text() === '新增插件')!
+    expect(wrapper.find('.el-table-stub').exists()).toBe(true)
+    expect(addButton().attributes('disabled')).toBeDefined()
+    await wrapper.get('[role="alert"] button').trigger('click')
+    await flushPromises()
+    expect(getOrganizations).toHaveBeenCalledTimes(2)
+    expect(getPlugins).toHaveBeenCalledTimes(1)
+    expect(addButton().attributes('disabled')).toBeUndefined()
+    wrapper.unmount()
+  })
 })

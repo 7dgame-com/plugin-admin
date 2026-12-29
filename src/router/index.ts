@@ -1,7 +1,7 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import { useAuthSession } from '../composables/useAuthSession'
 import { notifyHostPluginUrlChanged } from '../utils/hostEvents'
-import { getRuntimeMode, getToken } from '../utils/token'
+import { getRuntimeMode, getToken, waitForEmbeddedToken } from '../utils/token'
 
 declare module 'vue-router' {
   interface RouteMeta {
@@ -63,10 +63,13 @@ const router = createRouter({
   routes: appRoutes,
 })
 
+export let pendingSessionRoute = ''
+
 export async function permissionGuard(
   to: { meta: { public?: boolean; requiresRoot?: boolean; requiresManager?: boolean }; fullPath: string },
   _from: { name?: string | symbol | null | undefined }
 ): Promise<boolean | string | { name: string; query: { redirect?: string; reason?: string } }> {
+  pendingSessionRoute = ''
   if (to.meta.public) return true
 
   if (getRuntimeMode() === 'standalone' && !getToken()) {
@@ -77,6 +80,7 @@ export async function permissionGuard(
   }
 
   if (!to.meta.requiresRoot && !to.meta.requiresManager) return true
+  if (getRuntimeMode() === 'embedded' && !getToken() && !(await waitForEmbeddedToken())) return false
 
   try {
     const { fetchSession, isRootUser, hasManagerAccess } = useAuthSession()
@@ -98,13 +102,16 @@ export async function permissionGuard(
         query: { redirect: to.fullPath }
       }
     }
-    return { name: 'NotAllowed', query: { reason: 'root' } }
+    // Preserve the deep link on a transient verification failure.
+    pendingSessionRoute = to.fullPath
+    return false
   }
 }
 
 router.beforeEach(permissionGuard)
 
-router.afterEach((to) => {
+router.afterEach((to, _from, failure) => {
+  if (failure) return
   notifyHostPluginUrlChanged(to.fullPath)
 })
 
